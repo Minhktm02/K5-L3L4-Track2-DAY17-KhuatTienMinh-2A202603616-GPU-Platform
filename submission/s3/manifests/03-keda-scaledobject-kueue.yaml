@@ -1,0 +1,45 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: gpu-classifier-queue-scaler
+  namespace: logix-vision
+spec:
+  scaleTargetRef:
+    name: gpu-classifier
+  minReplicaCount: 1
+  maxReplicaCount: 6
+  pollingInterval: 5
+  cooldownPeriod: 45
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 45
+  triggers:
+    - type: redis
+      metadata:
+        address: redis-master.logix-vision.svc.cluster.local:6379
+        listName: parcel-frames
+        listLength: "200"
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: gpu-t4-cluster-queue
+spec:
+  namespaceSelector: {}
+  resourceGroups:
+    - coveredResources: ["nvidia.com/gpu"]
+      flavors:
+        - name: tesla-t4
+          resources:
+            - name: "nvidia.com/gpu"
+              nominalQuota: 6
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: prod-serving-lq
+  namespace: logix-vision
+spec:
+  clusterQueue: gpu-t4-cluster-queue

@@ -1,0 +1,81 @@
+# Section 3 · Machine-readable design for LogiX-VN Parcel Vision Sorting Platform (100x Scale)
+app:
+  name: "LogiX-VN Parcel Vision Sorting Platform (100x)"
+  one_line: "Real-time parcel image classification (ResNet-18 FP16) across 100 automated conveyor lanes in 5 national sorting hubs."
+
+load:
+  peak_rps: 4000
+  peak_to_avg: 4.0
+  slo_p95_ms: 150
+  assumption_why: "1 pilot sorting lane handles 40 parcels/s at peak; 100x scale = 100 lanes across 5 hubs = 4,000 rps peak (1,000 rps avg, 4x surge during 18:00-22:00 dispatch). Conveyor diverter sits 0.5m downstream at 3m/s (~166ms physical window), fixing p95 SLO at 150ms."
+
+tiers:
+  - name: "api-gateway"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 1.0
+    per_replica_rps: 1000
+    target_util: 0.7
+    replicas_peak: 6
+    replicas_min: 2
+    latency_s: 0.015
+    in_flight: 60.0
+    cold_start_s: 5.0
+    scale_signal: "concurrency"
+    gpu: {type: "none", per_replica: 0, sharing: "none"}
+
+  - name: "gpu-classifier"
+    kind: "InferenceService"
+    bound: "gpu"
+    load_share: 1.0
+    per_replica_rps: 2000
+    target_util: 0.7
+    replicas_peak: 3
+    replicas_min: 1
+    latency_s: 0.025
+    in_flight: 100.0
+    cold_start_s: 15.0
+    scale_signal: "queue_depth"
+    gpu: {type: "T4", per_replica: 1, sharing: "dedicated"}
+
+  - name: "routing-postproc"
+    kind: "Deployment"
+    bound: "cpu"
+    load_share: 0.25
+    per_replica_rps: 250
+    target_util: 0.7
+    replicas_peak: 6
+    replicas_min: 2
+    latency_s: 0.030
+    in_flight: 30.0
+    cold_start_s: 8.0
+    scale_signal: "queue_depth"
+    gpu: {type: "none", per_replica: 0, sharing: "none"}
+
+evidence:
+  from_s1:
+    X_gpu_img_s: 26207.282359077577
+    T_cold_s: 0.3153156139999851
+  from_s2:
+    queue_policy_p95_wait_s: 1.0
+    cpu_policy_p95_wait_s: 132.0
+
+cost:
+  gpu_hour_usd: 0.35
+  gpu_hours_per_day_min: 24.0
+  gpu_hours_per_day_peak: 72.0
+  usd_per_1k_requests: 0.0005
+
+failure_modes:
+  - what: "Flash-sale conveyor burst (3x peak_rps in 5 min) saturates GPU micro-batch queue beyond the 150ms diverter deadline"
+    detect: "Prometheus alert on redis_queue_wait_p95_ms > 80ms or queue_depth > 2000 for 10s"
+    respond: "KEDA scales gpu-classifier up to maxReplicas=6; gateway switches to degraded fast-bypass (route uncertain frames to manual overflow chute) so conveyor never jams"
+  - what: "Camera lighting drift or dust on lens drops model confidence (<0.90) from 25% to 80% of frames, flooding routing-postproc CPU tier"
+    detect: "Alert on low_confidence_ratio > 0.40 for 2m and routing_postproc_queue_depth > 500"
+    respond: "Auto-scale routing-postproc up to 16 pods, cap exception-routing timeout at 40ms with fallback default chute, and page hub maintenance to clean/recalibrate affected lane camera"
+  - what: "Broken FP16 weights or CUDA OOM after canary rollout causes NaN logits or pod CrashLoopBackOff on a T4 node"
+    detect: "readinessProbe /ready fails (validates dummy uint8 inference output finite & non-NaN) and canary agreement metric < 0.98 against shadow fp32 reference"
+    respond: "Kubernetes keeps unready pod out of Service endpoints, Argo/KServe automatically rolls back to previous stable revision, and Kueue reschedules pod to healthy GPU node"
+  - what: "Hub-based sharding hot-spot (HCM carries ~45% of national parcels, as observed in S2) overloads a single broker partition"
+    detect: "Partition consumer lag imbalance > 1.25x across broker partitions"
+    respond: "Key broker partitions by deterministic blake2b(parcel_id) instead of depot code (S2 shard fix: imbalance 1.03x) so all consumers receive uniform load"
