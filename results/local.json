@@ -1,0 +1,13 @@
+{
+  "python": "3.14.10",
+  "os": "Windows 10",
+  "machine": "AMD64",
+  "cpu_count": 8,
+  "node_hash": "199362357839",
+  "time": 1796116615.4451413,
+  "torch": null,
+  "spawn_ok": true,
+  "io_ok": true,
+  "py_ok": true,
+  "suggested_n_workers": 8
+}
