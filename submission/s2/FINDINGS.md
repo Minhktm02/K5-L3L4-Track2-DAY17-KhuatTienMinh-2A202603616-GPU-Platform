@@ -39,16 +39,16 @@ Khớp bình phương tối thiểu công thức Amdahl $S(n) = \frac{1}{s + (1 
 
 ## 3. So sánh Autoscaler: Policy CPU (A) vs Policy Queue (B)
 
-Chạy mô phỏng cùng điều kiện trên seed `1063`, `cold_s = 20.0s` (hiện đang dùng `fixtures/s1_example.json` làm fallback; sẽ chạy lại nếu có `results/s1.json` từ GPU thật), 1,698 tác vụ IO-bound:
+Chạy mô phỏng cùng điều kiện trên seed `1063`, `cold_s = 0.315s` (lấy trực tiếp từ `results/s1.json` đo trên Tesla T4), 1,698 tác vụ IO-bound:
 
 | Chỉ số | Policy A (`cpu`, kiểu HPA) | Policy B (`queue`, tự thiết kế) | Chênh lệch |
 |---|---:|---:|---|
-| **p95 wait (s)** | 132.0 s | **11.0 s** | Giảm **12.0×** |
-| **Tỷ lệ vi phạm SLO (> 2s)** | 93.5% | **57.8%** | Giảm 35.7 điểm % |
-| **Late task-seconds** | 110,634 s | **6,436 s** | Giảm **17.2×** |
-| **Worker-seconds** | 215 | 950 | Tăng 4.4× để mua độ trễ thấp |
-| **Tổng chi phí (`cost`)** | 22,341.8 | **2,237.2** | Giảm **10.0×** |
-| **Số lần scale (`scale_changes`)** | 0 | 8 | CPU không hề scale |
+| **p95 wait (s)** | 132.0 s | **1.0 s** | Giảm **132×** (đạt chuẩn SLO ≤ 2s) |
+| **Tỷ lệ vi phạm SLO (> 2s)** | 93.5% | **0.0%** | Xóa hoàn toàn vi phạm SLO |
+| **Late task-seconds** | 110,634 s | **0.0 s** | Không còn tác vụ trễ hạn |
+| **Worker-seconds** | 215 | 415 | Tăng 1.93× để xóa toàn bộ hàng đợi |
+| **Tổng chi phí (`cost`)** | 22,341.8 | **415.0** | Giảm **53.8×** |
+| **Số lần scale (`scale_changes`)** | 0 | 7 | CPU không hề scale |
 
 - **Vì sao Policy A (`cpu`) thất bại hoàn toàn?** Tác vụ trong cụm là IO-bound nên ngay cả khi worker bận 100%, CPU chỉ đạt ~15% (`CPU_PER_BUSY = 0.15`), luôn thấp hơn ngưỡng mục tiêu 60% của HPA. Do đó `policy_cpu` giữ nguyên 1 worker suốt quá trình (`scale_changes = 0`), hàng đợi phình tới 1,100 tác vụ và p95 wait lên tới 132s.
 - **Cách hoạt động của Policy B (`policy_queue`):**
