@@ -18,13 +18,16 @@ def _norm_tensors(device):
         _NORM_CACHE[device] = (MEAN.to(device), STD.to(device))
     return _NORM_CACHE[device]
 
-def _preprocess(x: torch.Tensor) -> torch.Tensor:
+def _preprocess(x: torch.Tensor, half: bool = False) -> torch.Tensor:
     if x.dtype == torch.uint8:
         x = x.float().div_(255.0)
     if x.shape[-2:] != (IMAGE_SIZE, IMAGE_SIZE):
         x = F.interpolate(x, size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear", align_corners=False)
     m, s = _norm_tensors(x.device)
-    return (x - m) / s
+    x = (x - m) / s
+    if half:
+        x = x.half().to(memory_format=torch.channels_last)
+    return x
 
 class ParcelImages(torch.utils.data.Dataset):
     def __init__(self, split: str):
@@ -49,21 +52,26 @@ def infer_loader():
                                        shuffle=False, num_workers=NUM_WORKERS, pin_memory=True)
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
-    model.train()
+    torch.backends.cudnn.benchmark = True
+    model.to(memory_format=torch.channels_last).train()
+    scaler = torch.amp.GradScaler("cuda")
     losses = []
     for x, y in loader:
-        x = _preprocess(x.to(device, non_blocking=True))
+        x = _preprocess(x.to(device, non_blocking=True)).to(memory_format=torch.channels_last)
         y = y.to(device, non_blocking=True)
-        loss = F.cross_entropy(model(x), y)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
+        with torch.amp.autocast("cuda", dtype=torch.float16):
+            loss = F.cross_entropy(model(x), y)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
         losses.append(loss.detach())
     return [float(l) for l in torch.stack(losses).cpu()]
 
 def prepare_for_inference(model, device):
-    return model.to(device).eval()
+    torch.backends.cudnn.benchmark = True
+    return model.to(device, dtype=torch.float16, memory_format=torch.channels_last).eval()
 
 @torch.no_grad()
 def infer_step(model, x):
-    return model(_preprocess(x))
+    return model(_preprocess(x, half=True))
