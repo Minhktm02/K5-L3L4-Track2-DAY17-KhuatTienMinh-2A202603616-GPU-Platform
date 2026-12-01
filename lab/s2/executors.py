@@ -12,8 +12,13 @@ Status:
 """
 from __future__ import annotations
 
+from itertools import repeat
 import asyncio
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+
+
+def _apply(fn, task):
+    return fn(*task)
 
 
 def run_sequential(fn, tasks, n=1):
@@ -27,12 +32,18 @@ def run_threads(fn, tasks, n):
 
 def run_processes(fn, tasks, n):
     with ProcessPoolExecutor(max_workers=n) as ex:
-        return list(ex.map(lambda t: fn(*t), tasks))
+        return list(ex.map(_apply, repeat(fn), tasks))
 
 
 async def run_async(afn, tasks, n):
     """Run `afn(*task)` coroutines with at most n in flight. Return results in task order."""
-    raise NotImplementedError("TODO: section 2, stage 4")
+    sem = asyncio.Semaphore(n)
+
+    async def _one(task):
+        async with sem:
+            return await afn(*task)
+
+    return list(await asyncio.gather(*(_one(t) for t in tasks)))
 
 
 RUNNERS = {"sequential": run_sequential, "threads": run_threads, "processes": run_processes}
